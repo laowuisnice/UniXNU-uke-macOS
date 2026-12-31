@@ -592,7 +592,7 @@ default = "xnu"
 dram_size = "0x80000000"             # Low 2 GiB DRAM bank (0x80000000-0x100000000), matching UniXNU-sheng for low-bank outside adoption.
 dram_base = "0x80000000"             # Matches dts/uke.dts memory@80000000.
 skip_setup_tool = "scripts/seed-data-skip-setup.py"   # used by --skip-setup
-panic_screen = true                  # native XNU panic output; Font.h is vendored in scripts/
+panic_screen = false                 # DIAG diag-probe3: off so the stage-3 probe cave fits (panic screen 0xa68 B no longer fits once cave 3 is in use)
 # DIAG (temporary, branch diag-probe3): stage-3 entry-probe reset 6 s after the MMU is enabled.
 entry_probe_reset_delay = 6
 # The signed root-policy bundle build-sheng-source-storage.py writes: with
