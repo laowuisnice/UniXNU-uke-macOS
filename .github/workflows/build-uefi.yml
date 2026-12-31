@@ -110,19 +110,9 @@ jobs:
           p = Path('drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c')
           s = p.read_text()
           old = "  Status = AllocateWindow (&Kernel, WindowSize, &Address);\n  if (EFI_ERROR (Status)) { goto Fail; }"
-          new = old + '''
-  {
-    CHAR16 DiagLine[96];
-    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"PA %lx REM %lx BASE %lx WINDOW %lx",
-                   (UINT64)Address, (UINT64)(Address & 0x1FFFFFFULL),
-                   (UINT64)(Kernel.Base & 0x1FFFFFFULL), (UINT64)WindowSize);
-    DiagDraw (DiagLine, 0);
-    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"ALIGN %s  ENTRY %lx",
-                   ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? L"OK" : L"BAD",
-                   (UINT64)(Address + Kernel.Entry - Kernel.Base));
-    DiagDraw (DiagLine, 1);
-  }'''
           assert old in s, 'AllocateWindow call site changed'
+          new = old + '''
+  {\n    CHAR16 DiagLine[96];\n    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"PA %lx REM %lx BASE %lx WINDOW %lx",\n                   (UINT64)Address, (UINT64)(Address & 0x1FFFFFFULL),\n                   (UINT64)(Kernel.Base & 0x1FFFFFFULL), (UINT64)WindowSize);\n    DiagDraw (DiagLine, 0);\n    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"ALIGN %s  ENTRY %lx",\n                   ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? L"OK" : L"BAD",\n                   (UINT64)(Address + Kernel.Entry - Kernel.Base));\n    DiagDraw (DiagLine, 1);\n  }'''
           p.write_text(s.replace(old, new))
           print('DarwinBoot diagnostics injected')
           PY
