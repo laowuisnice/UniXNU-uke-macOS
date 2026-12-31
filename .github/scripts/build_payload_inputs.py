@@ -15,6 +15,7 @@ import hashlib
 import json
 import struct
 import tomllib
+import uuid
 import zlib
 from pathlib import Path
 
@@ -94,12 +95,16 @@ def build_trust_bundle(cache, out_path, cdhash):
         data, count = trust_module(cache / TRUST_FILES[name])
         mods.append(data)
         print(f'trust module {name}: {count} entries, sha256 {hashlib.sha256(data).hexdigest()}')
-    if cdhash:
-        entry = bytes.fromhex(cdhash)
+    entries = sorted({bytes.fromhex(h) for h in cdhash.split(',') if h.strip()})
+    for entry in entries:
         if len(entry) != 20:
             raise SystemExit('cdhash must be 20 bytes (40 hex)')
-        mods.append(struct.pack('<I16sI', 2, OWNER_UUID, 1) + entry + b'\x02\x00\x00\x00')
-        print(f'owner trust module: 1 entry {cdhash}')
+    if entries:
+        # Same as scripts/trust-append-module.py: one version-2 module appended after the original Apple modules.
+        ident = uuid.uuid5(uuid.NAMESPACE_URL, 'org.unixnu.owner:' + ''.join(h.hex() for h in entries)).bytes
+        mods.append(struct.pack('<I16sI', 2, ident, len(entries))
+                    + b''.join(h + bytes([2, 0, 0, 0]) for h in entries))
+        print(f'owner trust module: {len(entries)} entries ' + ','.join(h.hex() for h in entries))
     header_len = (4 + 4 * len(mods) + 7) & ~7
     offsets, cursor = [], header_len
     for m in mods:
@@ -141,14 +146,24 @@ def main():
     p.add_argument('--device', type=Path, required=True)
     p.add_argument('--ipsw-cache', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--bundle', type=Path, required=True)
-    p.add_argument('--cdhash', default='')
+    p.add_argument('--bundle', type=Path)
+    p.add_argument('--addon', type=Path, help='ready-made NGPUADD2 blob (gpuaddon-macos27.bin); skips packing --bundle')
+    p.add_argument('--cdhash', default='', help='one or more comma-separated CDHashes for the owner trust module')
     a = p.parse_args()
+    if a.addon is None and a.bundle is None:
+        raise SystemExit('pass --bundle DIR (pack it) or --addon FILE (use a ready addon blob)')
     board = tomllib.loads((a.device / 'board.toml').read_text(encoding='utf-8'))
     a.out.mkdir(parents=True, exist_ok=True)
     build_root_policies(a.device, board, a.out / 'root-policies.bin')
     build_trust_bundle(a.ipsw_cache, a.out / 'trust.bundle', a.cdhash)
-    build_gpuaddon(a.bundle, a.out / 'gpuaddon.bin')
+    if a.addon is not None:
+        blob = a.addon.read_bytes()
+        if blob[:8] != b'NGPUADD2':
+            raise SystemExit(f'{a.addon}: not a NGPUADD2 blob')
+        (a.out / 'gpuaddon.bin').write_bytes(blob)
+        print(f'gpuaddon.bin: copied {a.addon.name} ({len(blob)} bytes, sha256 {hashlib.sha256(blob).hexdigest()})')
+    else:
+        build_gpuaddon(a.bundle, a.out / 'gpuaddon.bin')
 
 
 if __name__ == '__main__':
