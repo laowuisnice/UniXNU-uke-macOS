@@ -65,6 +65,14 @@ jobs:
           set -euo pipefail
           python3 ../UniXNU-uke/.github/scripts/build_userdata.py tables --device ../UniXNU-uke --out ../userdata-tables.json
 
+      - name: Drop the encrypted archives to free disk
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          du -sh out/ipsw/26C5035r || true
+          rm -f out/ipsw/26C5035r/*.aea
+          df -h
+
       - name: Pack userdata-root.img
         working-directory: UniXNU
         run: |
