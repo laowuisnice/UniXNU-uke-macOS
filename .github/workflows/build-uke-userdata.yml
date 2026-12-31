@@ -1,0 +1,146 @@
+name: build-uke-userdata
+
+# Build the macOS 27.3 (26C5035r) userdata root image for Xiaomi Pad 7 (uke) on a macOS runner:
+#   - computes the three block-hash tables (scripts/policies/26C5035r/<NAME>/hashes.bin) from the
+#     decrypted IPSW disk images and checks them against the pinned manifest.header.bin
+#   - packs userdata-root.img (SHNGROOT v2: OS + SystemOS + App windows + three *.vroot objects)
+#   - xz-compresses it in ~2 GB raw parts and uploads them as artifacts
+#
+# The image layout is the one unixnu/userdata.py documents; the script lives in this repository at
+# .github/scripts/build_userdata.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      part_bytes:
+        description: 'raw bytes per part before xz'
+        required: false
+        default: '2000000000'
+      xz_preset:
+        description: 'xz compression preset (0-9)'
+        required: false
+        default: '6'
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  userdata:
+    runs-on: macos-26
+    timeout-minutes: 360
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-uke
+
+      - name: Check out UniXNU (macos)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+          submodules: recursive
+
+      - name: Host tools
+        run: brew install openssl@3 ipsw xz
+
+      - name: Disk space
+        run: df -h
+
+      - name: Fetch the IPSW members (OS, SystemOS, App and the three trust caches)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu ipsw fetch OS "Cryptex1,SystemOS" "Cryptex1,AppOS" StaticTrustCache "Cryptex1,SystemTrustCache" "Cryptex1,AppTrustCache" -D ../UniXNU-uke
+
+      - name: Compute and verify the three root-policy tables
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          python3 ../UniXNU-uke/.github/scripts/build_userdata.py tables --device ../UniXNU-uke --out ../userdata-tables.json
+
+      - name: Pack userdata-root.img
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          OUT=out/uke/macos-27.3-uke/uke-macos/userdata
+          python3 ../UniXNU-uke/.github/scripts/build_userdata.py pack --device ../UniXNU-uke --out "$OUT/userdata-root.img"
+          ls -l "$OUT"
+          mkdir -p ../parts
+          cp "$OUT/userdata-root.img.json" ../parts/userdata-root.json
+          cp ../userdata-tables.json ../parts/userdata-tables.json
+          cp out/ipsw/26C5035r/*.trustcache ../parts/ || true
+          sha256sum "$OUT/userdata-root.img" | tee ../parts/userdata-root.sha256
+          rm -rf out/ipsw
+
+      - name: Split the image into parts
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          python3 ../UniXNU-uke/.github/scripts/build_userdata.py split --image out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img --outdir ../parts --part-bytes "${{ inputs.part_bytes || '2000000000' }}"
+          rm -f out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img
+          df -h
+
+      - name: xz-compress the parts
+        run: |
+          set -euo pipefail
+          for f in parts/part*.raw; do
+            echo "compress $f"
+            xz -T0 -${{ inputs.xz_preset || '6' }} -f "$f"
+            ls -l "${f}.xz"
+          done
+          ls -l parts
+          df -h
+
+      - name: Upload part group 1 (parts 00-02)
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-userdata-1
+          path: |
+            parts/part00.raw.xz
+            parts/part01.raw.xz
+            parts/part02.raw.xz
+            parts/part00.json
+            parts/part01.json
+            parts/part02.json
+            parts/image.json
+            parts/userdata-root.json
+            parts/userdata-tables.json
+            parts/userdata-root.sha256
+            parts/*.trustcache
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload part group 2 (parts 03-05)
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-userdata-2
+          path: |
+            parts/part03.raw.xz
+            parts/part04.raw.xz
+            parts/part05.raw.xz
+            parts/part03.json
+            parts/part04.json
+            parts/part05.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload part group 3 (parts 06-08)
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-userdata-3
+          path: |
+            parts/part06.raw.xz
+            parts/part07.raw.xz
+            parts/part08.raw.xz
+            parts/part06.json
+            parts/part07.json
+            parts/part08.json
+          if-no-files-found: ignore
+          retention-days: 14
