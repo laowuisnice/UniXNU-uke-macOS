@@ -35,6 +35,14 @@ on:
         description: 'Platform seed (hex) for the ADT unique-chip-id'
         required: true
         default: '61c33893'
+      addon_artifact_id:
+        description: 'Optional artifact id of a macos27-gpu-addon run (gpuaddon-macos27.bin); empty = pack the bundle'
+        required: true
+        default: ''
+      extra_kernel_args:
+        description: 'Optional space-separated boot args prepended (they replace same-name board.toml args)'
+        required: true
+        default: ''
 
 permissions:
   contents: read
@@ -90,6 +98,13 @@ jobs:
           fetch_artifact "${{ inputs.kernel_artifact_id }}" in/kernel
           fetch_artifact "${{ inputs.native_artifact_id }}" in/native
           fetch_artifact "${{ inputs.seed_artifact_id }}" in/seed
+          if [ -n "${{ inputs.addon_artifact_id }}" ]; then
+            mkdir -p in/addon
+            fetch_artifact "${{ inputs.addon_artifact_id }}" in/addon
+            find in/addon -type f | sort
+            test -f in/addon/gpuaddon-macos27.bin
+            sha256sum in/addon/gpuaddon-macos27.bin
+          fi
           find in -maxdepth 5 -type f | sort | head -60
           test -f in/kernel/kernel.macho
           test -f in/seed/data.dbr
@@ -109,11 +124,16 @@ jobs:
         working-directory: UniXNU-uke
         run: |
           set -euxo pipefail
+          if [ -n "${{ inputs.addon_artifact_id }}" ]; then
+            ADDON_ARG="--addon $WORK/in/addon/gpuaddon-macos27.bin"
+          else
+            ADDON_ARG="--bundle $WORK/in/native/NativeAdrenoMetalV2.bundle"
+          fi
           python3 .github/scripts/build_payload_inputs.py \
             --device . \
             --ipsw-cache "$WORK/UniXNU/out/ipsw/26C5035r" \
             --out "$WORK/in/gen" \
-            --bundle "$WORK/in/native/NativeAdrenoMetalV2.bundle" \
+            $ADDON_ARG \
             --cdhash "${{ inputs.cdhash }}"
           ls -l "$WORK/in/gen"
           sha256sum "$WORK/in/gen"/*
@@ -166,11 +186,15 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euxo pipefail
+          EXTRA=()
+          for arg in ${{ inputs.extra_kernel_args }}; do EXTRA+=("--kernel-arg" "$arg"); done
+          echo "extra kernel args: ${EXTRA[*]:-none}"
           ./unixnu build payload \
             --kernel "$WORK/in/kernel/kernel.macho" \
             --data-ramdisk "$WORK/in/seed/data.dbr" \
             --owner-trust-cache "$WORK/in/gen/trust.bundle" \
             --gpu-addon "$WORK/in/gen/gpuaddon.bin" \
+            "${EXTRA[@]}" \
             --unique-chip-id "${{ inputs.unique_chip_id }}" \
             -D ../UniXNU-uke
           ls -l "$OUT/payload"
