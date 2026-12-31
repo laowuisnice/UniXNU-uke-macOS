@@ -36,9 +36,9 @@ on:
         required: true
         default: '61c33893'
       addon_artifact_id:
-        description: 'Optional artifact id of a macos27-gpu-addon run (gpuaddon-macos27.bin); empty = pack the bundle'
+        description: 'Artifact id of a GPU addon run (gpuaddon-macos27.bin or gpuaddon-v2.bin); "none" = pack the NativeAdrenoMetalV2 bundle'
         required: true
-        default: ''
+        default: 'none'
       extra_kernel_args:
         description: 'Optional space-separated boot args prepended (they replace same-name board.toml args)'
         required: true
@@ -98,12 +98,14 @@ jobs:
           fetch_artifact "${{ inputs.kernel_artifact_id }}" in/kernel
           fetch_artifact "${{ inputs.native_artifact_id }}" in/native
           fetch_artifact "${{ inputs.seed_artifact_id }}" in/seed
-          if [ -n "${{ inputs.addon_artifact_id }}" ]; then
+          if [ "${{ inputs.addon_artifact_id }}" != "none" ] && [ -n "${{ inputs.addon_artifact_id }}" ]; then
             mkdir -p in/addon
             fetch_artifact "${{ inputs.addon_artifact_id }}" in/addon
             find in/addon -type f | sort
-            test -f in/addon/gpuaddon-macos27.bin
-            sha256sum in/addon/gpuaddon-macos27.bin
+            ADDON_FILE=$(find in/addon -maxdepth 4 -type f \( -name 'gpuaddon-macos27.bin' -o -name 'gpuaddon-v2.bin' \) | sort | head -1)
+            test -n "$ADDON_FILE"
+            echo "addon blob: $ADDON_FILE"
+            sha256sum "$ADDON_FILE"
           fi
           find in -maxdepth 5 -type f | sort | head -60
           test -f in/kernel/kernel.macho
@@ -124,8 +126,10 @@ jobs:
         working-directory: UniXNU-uke
         run: |
           set -euxo pipefail
-          if [ -n "${{ inputs.addon_artifact_id }}" ]; then
-            ADDON_ARG="--addon $WORK/in/addon/gpuaddon-macos27.bin"
+          if [ "${{ inputs.addon_artifact_id }}" != "none" ] && [ -n "${{ inputs.addon_artifact_id }}" ]; then
+            ADDON_FILE=$(find "$WORK/in/addon" -maxdepth 4 -type f \( -name 'gpuaddon-macos27.bin' -o -name 'gpuaddon-v2.bin' \) | sort | head -1)
+            test -n "$ADDON_FILE"
+            ADDON_ARG="--addon $ADDON_FILE"
           else
             ADDON_ARG="--bundle $WORK/in/native/NativeAdrenoMetalV2.bundle"
           fi
