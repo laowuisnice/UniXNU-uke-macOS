@@ -69,6 +69,21 @@ jobs:
           git submodule update --init --depth 1 drivers/DarwinBoot
           cp -R drivers/DarwinBoot/DarwinBootPkg package/DarwinBootPkg
           ls -la package/DarwinBootPkg/Driver/DarwinBoot.inf
+      - name: Align DarwinBoot window for the 16 KiB XNU bootstrap block map
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c')
+          s = p.read_text()
+          old = "Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, BLOCK_SIZE) + (Kernel->Base & (BLOCK_SIZE - 1));"
+          new = "Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, 0x2000000ULL) + (Kernel->Base & 0x1FFFFFFULL);"
+          assert old in s, 'AllocateWindow line changed'
+          p.write_text(s.replace(old, new))
+          print('DarwinBoot window alignment patched: 32 MiB block + (Base & 0x1FFFFFF)')
+          PY
+
 
       - name: Check out uefi-uke with submodules
         uses: actions/checkout@v4
