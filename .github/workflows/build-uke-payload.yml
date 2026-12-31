@@ -1,0 +1,183 @@
+name: build-uke-payload
+
+# Build the 80 MiB FAT payload volume (payload.img) for Xiaomi Pad 7 (uke) macOS 27.3 on ubuntu-latest.
+#
+# Inputs are already-published workflow artifacts of this repository, fetched through the API:
+#   - uke-kernel-min-linux   -> kernel.macho (146 MB prelinked kernel collection)        [id 18310505328]
+#   - uke-nativemetal-v2     -> NativeAdrenoMetalV2.bundle (GPU addon source)            [id 18310606764]
+#   - uke-macos-data-seed-80g-> data.dbr (Data seed, 21.6 MB)                             [id 18311953112]
+# The three IPSW trust caches are read member-by-member from the Apple CDN with HTTP range requests.
+#
+# Steps: build_payload_inputs.py (root-policies.bin VROOTB01, trust.bundle, gpuaddon.bin NGPUADD2)
+#        -> unixnu defconfig + tree -> unixnu build payload
+#        -> artifact "uke-payload" (payload.img, payload.json, sha256).
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_artifact_id:
+        description: 'Artifact id of uke-kernel-min-linux (kernel.macho)'
+        required: true
+        default: '18310505328'
+      native_artifact_id:
+        description: 'Artifact id of uke-nativemetal-v2 (NativeAdrenoMetalV2.bundle)'
+        required: true
+        default: '18310606764'
+      seed_artifact_id:
+        description: 'Artifact id of uke-macos-data-seed-80g (data.dbr)'
+        required: true
+        default: '18311953112'
+      cdhash:
+        description: 'CDHash (40 hex) of the NativeAdrenoMetalV2 executable for the owner trust module'
+        required: true
+        default: '5f925c105ae01683731027141294c32625b38cea'
+      unique_chip_id:
+        description: 'Platform seed (hex) for the ADT unique-chip-id'
+        required: true
+        default: '61c33893'
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  WORK: ${{ github.workspace }}
+
+jobs:
+  payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-uke
+
+      - name: Check out UniXNU (macos)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+
+      - name: Install host tools
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang lld llvm mtools device-tree-compiler python3 unzip
+          clang --version
+          ld.lld --version
+          llvm-nm --version
+          mformat --version
+          dtc --version
+
+      - name: Download the kernel, GPU bundle and Data seed artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p in/kernel in/native in/seed
+          fetch_artifact() {
+            local id="$1" dest="$2"
+            curl -fSL --retry 5 --retry-delay 3 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" \
+              -o "${dest}.zip"
+            unzip -q -o "${dest}.zip" -d "${dest}"
+          }
+          fetch_artifact "${{ inputs.kernel_artifact_id }}" in/kernel
+          fetch_artifact "${{ inputs.native_artifact_id }}" in/native
+          fetch_artifact "${{ inputs.seed_artifact_id }}" in/seed
+          find in -maxdepth 5 -type f | sort | head -60
+          test -f in/kernel/kernel.macho
+          test -f in/seed/data.dbr
+          test -f in/native/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2
+          sha256sum in/kernel/kernel.macho in/seed/data.dbr in/native/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2
+
+      - name: Fetch the three IPSW trust caches (small members, HTTP range)
+        working-directory: UniXNU
+        run: |
+          set -euxo pipefail
+          ./unixnu fetch sm7675 -D ../UniXNU-uke
+          ./unixnu ipsw fetch StaticTrustCache "Cryptex1,SystemTrustCache" "Cryptex1,AppTrustCache" -D ../UniXNU-uke
+          ls -l out/ipsw/26C5035r
+          sha256sum out/ipsw/26C5035r/*.trustcache
+
+      - name: Build payload inputs (root-policies.bin, trust.bundle, gpuaddon.bin)
+        working-directory: UniXNU-uke
+        run: |
+          set -euxo pipefail
+          python3 .github/scripts/build_payload_inputs.py \
+            --device . \
+            --ipsw-cache "$WORK/UniXNU/out/ipsw/26C5035r" \
+            --out "$WORK/in/gen" \
+            --bundle "$WORK/in/native/NativeAdrenoMetalV2.bundle" \
+            --cdhash "${{ inputs.cdhash }}"
+          ls -l "$WORK/in/gen"
+          sha256sum "$WORK/in/gen"/*
+
+      - name: Configure the device and assemble the build tree
+        working-directory: UniXNU
+        run: |
+          set -euxo pipefail
+          ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke
+          ./unixnu tree -D ../UniXNU-uke
+          ./unixnu status -D ../UniXNU-uke | head -40
+          ./unixnu status --json -D ../UniXNU-uke > "$WORK/status.json"
+
+      - name: Stage root-policies.bin into the tree
+        run: |
+          set -euxo pipefail
+          OUT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["output"])' "$WORK/status.json")
+          echo "OUT=$OUT" | tee -a "$GITHUB_ENV"
+          mkdir -p "$OUT/tree/build/sheng-source-storage"
+          cp "$WORK/in/gen/root-policies.bin" "$OUT/tree/build/sheng-source-storage/root-policies.bin"
+          ls -l "$OUT/tree/build/sheng-source-storage/root-policies.bin"
+          test -f "$OUT/tree/scripts/patch-xnu-entry-probe.py"
+          test -f "$OUT/tree/scripts/seal-source-crypto-kernel.py"
+          test -f "$OUT/tree/scripts/xnu-panic-screen.c"
+          test -f "$OUT/tree/scripts/Font.h"
+          test -f "$OUT/tree/scripts/kernel_target.py"
+          test -f "$OUT/tree/dts/uke.dts" || ls "$OUT/tree" | head -40
+
+      - name: Build the payload image
+        working-directory: UniXNU
+        run: |
+          set -euxo pipefail
+          ./unixnu build payload \
+            --kernel "$WORK/in/kernel/kernel.macho" \
+            --data-ramdisk "$WORK/in/seed/data.dbr" \
+            --owner-trust-cache "$WORK/in/gen/trust.bundle" \
+            --gpu-addon "$WORK/in/gen/gpuaddon.bin" \
+            --unique-chip-id "${{ inputs.unique_chip_id }}" \
+            -D ../UniXNU-uke
+          ls -l "$OUT/payload"
+          cp "$OUT/payload/payload.img" "$WORK/payload.img"
+          cp "$OUT/payload/payload.json" "$WORK/payload.json"
+          sha256sum "$WORK/payload.img" "$WORK/payload.json" | tee "$WORK/payload.sha256"
+          cat "$WORK/payload.json"
+
+      - name: Upload payload image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-payload
+          path: |
+            payload.img
+            payload.json
+            payload.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build logs (diagnostics)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-payload-logs
+          path: |
+            status.json
+            UniXNU/out/uke/macos-27.3-uke/uke-macos/logs
+          if-no-files-found: ignore
+          retention-days: 7
