@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c')
+          p = Path('package/DarwinBootPkg/Driver/DarwinBoot.c')
           s = p.read_text()
           old = "Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, BLOCK_SIZE) + (Kernel->Base & (BLOCK_SIZE - 1));"
           new = "Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, 0x2000000ULL) + (Kernel->Base & 0x1FFFFFFULL);"
@@ -91,21 +91,24 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c')
+          p = Path('package/DarwinBootPkg/Driver/DarwinBoot.c')
           s = p.read_text()
           old = "  Status = AllocateWindow (&Kernel, WindowSize, &Address);\n  if (EFI_ERROR (Status)) { goto Fail; }"
           assert old in s, 'AllocateWindow call site changed'
           new = old + '''
             {
-              CHAR16 DiagLine[96];
+              CHAR16 DiagLine[128];
               UnicodeSPrint (DiagLine, sizeof (DiagLine), L"PA %lx REM %lx BASE %lx WINDOW %lx",
                              (UINT64)Address, (UINT64)(Address & 0x1FFFFFFULL),
                              (UINT64)(Kernel.Base & 0x1FFFFFFULL), (UINT64)WindowSize);
-              DiagDraw (DiagLine, 0);
+              DiagDraw (DiagLine, 8);
               UnicodeSPrint (DiagLine, sizeof (DiagLine), L"ALIGN %s  ENTRY %lx",
                              ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? L"OK" : L"BAD",
                              (UINT64)(Address + Kernel.Entry - Kernel.Base));
-              DiagDraw (DiagLine, 1);
+              DiagDraw (DiagLine, 9);
+              Print (L"DARWINBOOT: DIAG pa=0x%lx rem=0x%lx base=0x%lx align=%a window=0x%lx\\n", (UINT64)Address,
+                     (UINT64)(Address & 0x1FFFFFFULL), (UINT64)(Kernel.Base & 0x1FFFFFFULL),
+                     ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? "OK" : "BAD", (UINT64)WindowSize);
             }
           '''
           p.write_text(s.replace(old, new))
