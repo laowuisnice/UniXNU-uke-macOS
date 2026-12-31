@@ -191,7 +191,7 @@ jobs:
         run: |
           set -euxo pipefail
           EXTRA=()
-          for arg in ${{ inputs.extra_kernel_args }}; do EXTRA+=("--kernel-arg" "$arg"); done
+          for arg in ${{ inputs.extra_kernel_args }}; do EXTRA+=("--kernel-arg=$arg"); done
           echo "extra kernel args: ${EXTRA[*]:-none}"
           ./unixnu build payload \
             --kernel "$WORK/in/kernel/kernel.macho" \
