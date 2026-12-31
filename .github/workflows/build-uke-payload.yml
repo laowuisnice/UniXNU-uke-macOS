@@ -127,6 +127,26 @@ jobs:
           ./unixnu status -D ../UniXNU-uke | head -40
           ./unixnu status --json -D ../UniXNU-uke > "$WORK/status.json"
 
+      - name: Allow the middle cluster (unixnu,cluster-type = "M") in the ADT generator
+        working-directory: UniXNU
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/unixnu/devicetree.py')
+          s = p.read_text()
+          old = "if kind not in (['E'], ['P']):"
+          new = "if kind not in (['E'], ['P'], ['M']):"
+          if old in s:
+              p.write_text(s.replace(old, new, 1))
+              print('patched cluster-type check to accept M')
+          elif "['E'], ['P'], ['M']" in s:
+              print('already accepts M')
+          else:
+              raise SystemExit('unexpected devicetree.py cluster-type check')
+          PY
+          python3 -c "import ast,pathlib; ast.parse(pathlib.Path('scripts/unixnu/devicetree.py').read_text()); print('syntax ok')"
+
       - name: Stage root-policies.bin into the tree
         run: |
           set -euxo pipefail
