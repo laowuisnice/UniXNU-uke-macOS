@@ -1,0 +1,179 @@
+name: build-uke-gpuaddon-v2
+
+# Assemble the macOS 27.3 (26C5035r) GPU addon (NGPUADD2) for the NativeAdrenoMetalV2 plugin line:
+#   GPUBundles/NativeAdrenoMetalV2.bundle/*      (from the uke-nativemetal-v2 artifact)
+#   GPUBundles/NativeAdrenoMetal.publish          (what the V2 binary checks)
+#   GPUBundles/NativeAdrenoMetalV2.publish
+#   bootshim/apfs_boot_util                       (apfs-boot-shim=1 shim, compiled here)
+#   bin/unixnu-absentd                            (absent-service stand-in, compiled here)
+#   Library/User Template/Non_localized/.skipbuddy
+#   Library/LaunchDaemons/org.unixnu.shader-cache.install.plist
+#   Library/LaunchDaemons/org.unixnu.icon-cache.generation.plist
+#   test/share/manual-session
+# and print/record the CDHash of every Mach-O inside it for the owner trust module.
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: 'UniXNU core ref (branch or commit) for the boot shim / absent-service scripts'
+        required: true
+        default: 'main'
+      bundle_artifact_id:
+        description: 'Artifact id of uke-nativemetal-v2 (NativeAdrenoMetalV2.bundle)'
+        required: true
+        default: '18310606764'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  addon:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.core_ref }}
+          path: UniXNU
+          sparse-checkout: |
+            scripts
+
+      - name: Fetch the NativeAdrenoMetalV2 bundle artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p in/bundle
+          curl -fSL --retry 5 --retry-delay 3 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${{ inputs.bundle_artifact_id }}/zip" \
+            -o in/bundle.zip
+          unzip -q -o in/bundle.zip -d in/bundle
+          find in/bundle -maxdepth 5 | sort | head -40
+          test -f in/bundle/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2
+
+      - name: Build shim, absentd and assemble the addon blob
+        working-directory: UniXNU
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, plistlib, re, shutil, struct, subprocess, tempfile, zlib
+          from pathlib import Path
+
+          root = Path('.').resolve()
+          ws = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          work = ws / 'build/uke-addon-v2'
+          if work.exists():
+              shutil.rmtree(work)
+          work.mkdir(parents=True)
+
+          def run(cmd, **kw):
+              print('+', ' '.join(str(c) for c in cmd))
+              subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+          # boot shim: apfs_boot_util (same steps as scripts/build-boot-runtime.py build_boot_shims)
+          shim = work / 'bootshim/apfs_boot_util'
+          shim.parent.mkdir(parents=True)
+          sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+          run(['xcrun', '--sdk', 'macosx', 'clang', '-target', 'arm64e-apple-macos27.0', '-isysroot', sdk, '-O2', '-Wall', '-Werror',
+               root / 'scripts/macos-boot-shims/apfs_boot_util.c', '-o', shim])
+          run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier', 'org.unixnu.apfs_boot_util', shim])
+
+          # absentd stand-in
+          absent = work / 'absent'
+          run(['python3', root / 'scripts/absent-service/build.py', absent, 'macos27'])
+
+          # desktop jobs
+          jobs = work / 'jobs'
+          jobs.mkdir()
+          command = (
+              "source='/Library/GPUBundles/Shader Cache.app'; "
+              '[ -d "$source" ] || source=\'/private/var/ngpu/Applications/Shader Cache.app\'; '
+              "destination='/Applications/Shader Cache.app'; "
+              '[ -d "$source" ] || exit 0; /bin/mkdir -p /Applications; '
+              'if [ -L "$destination" ] || [ ! -e "$destination" ]; then '
+              '/bin/ln -sfn "$source" "$destination"; fi'
+          )
+          (jobs / 'org.unixnu.shader-cache.install.plist').write_bytes(
+              plistlib.dumps(dict(Label='org.unixnu.shader-cache.install', RunAtLoad=True,
+                                  ProgramArguments=['/bin/sh', '-c', command]), fmt=plistlib.FMT_XML))
+          try:
+              import importlib.util
+              spec = importlib.util.spec_from_file_location('build_boot_runtime', root / 'scripts/build-boot-runtime.py')
+              bbr = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(bbr)
+              (jobs / 'org.unixnu.icon-cache.generation.plist').write_bytes(
+                  plistlib.dumps(bbr.icon_cache_job(), fmt=plistlib.FMT_XML))
+              print('icon-cache job: from build-boot-runtime.py')
+          except Exception as exc:  # noqa
+              print('icon-cache job skipped:', exc)
+
+          # entries
+          files = []
+          bundle = ws / 'in/bundle/NativeAdrenoMetalV2.bundle'
+          for p in sorted(x for x in bundle.rglob('*') if x.is_file() and not x.is_symlink()):
+              rel = p.relative_to(bundle).as_posix()
+              mode = 0o755 if p.name == 'NativeAdrenoMetalV2' else 0o644
+              files.append(('GPUBundles/NativeAdrenoMetalV2.bundle/' + rel, mode, p.read_bytes()))
+          files.append(('GPUBundles/NativeAdrenoMetal.publish', 0o644, b'1\n'))
+          files.append(('GPUBundles/NativeAdrenoMetalV2.publish', 0o644, b'1\n'))
+          files.append(('bootshim/apfs_boot_util', 0o755, shim.read_bytes()))
+          for p in sorted(x for x in (absent / 'bin').rglob('*') if x.is_file()):
+              files.append(('bin/' + p.relative_to(absent / 'bin').as_posix(), 0o755, p.read_bytes()))
+          files.append(('Library/User Template/Non_localized/.skipbuddy', 0o644, b'\n'))
+          for p in sorted(jobs.iterdir()):
+              files.append(('Library/LaunchDaemons/' + p.name, 0o644, p.read_bytes()))
+          files.append(('test/share/manual-session', 0o644, b'1\n'))
+
+          def pad(data):
+              return data + bytes(-len(data) % 8)
+
+          body = b''
+          for name, mode, data in files:
+              encoded = name.encode() + b'\0'
+              assert len(encoded) <= 160 and not name.startswith('/') and '..' not in name.split('/'), name
+              packed = zlib.compress(data, 9)
+              body += struct.pack('<IIQQ', len(encoded), mode, len(data), len(packed)) + pad(encoded) + pad(packed)
+              print(f'{mode:o} {len(data):>10} {name}')
+          blob = b'NGPUADD2' + struct.pack('<IIQ', len(files), 0, 24 + len(body)) + body
+          out = ws / 'build/uke-addon-v2-out'
+          out.mkdir(parents=True, exist_ok=True)
+          (out / 'gpuaddon-v2.bin').write_bytes(blob)
+          print(f'gpuaddon-v2.bin: {len(files)} files, {len(blob)} bytes sha256 {hashlib.sha256(blob).hexdigest()}')
+
+          # cdhash of every Mach-O
+          hashes = []
+          with tempfile.TemporaryDirectory() as td:
+              for name, mode, data in files:
+                  if data[:4] not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+                      continue
+                  f = Path(td) / 'bin'
+                  f.write_bytes(data)
+                  f.chmod(0o755)
+                  detail = subprocess.run(['codesign', '--display', '--verbose=4', str(f)],
+                                          check=True, capture_output=True, text=True).stderr
+                  m = re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)
+                  if not m:
+                      raise SystemExit('no CDHash for ' + name)
+                  print(f'cdhash {m[1]} {name}')
+                  hashes.append(m[1])
+          hashes = sorted(set(hashes))
+          (out / 'cdhashes.json').write_text(json.dumps(dict(cdhashes=hashes,
+                                                              addon_sha256=hashlib.sha256(blob).hexdigest()), indent=2) + '\n')
+          print('CDHashes:', ','.join(hashes))
+          PY
+
+      - name: Upload the V2 GPU addon
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-gpuaddon-v2
+          path: |
+            build/uke-addon-v2-out/gpuaddon-v2.bin
+            build/uke-addon-v2-out/cdhashes.json
+          if-no-files-found: error
+          retention-days: 14
