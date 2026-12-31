@@ -1,7 +1,9 @@
 name: build-uke-uefi
+
 # Standalone Ubuntu CI workflow to build the unified 16K + 8GB/12GB auto-detect UEFI
 # (Mu-Silicium for Xiaomi Pad 7 / uke) and upload `uke-uefi` (ANDROID! boot.img + .sha256)
 # for direct paired-slot OTA consumption by UniXNU-Updater.
+
 on:
   workflow_call:
     inputs:
@@ -38,23 +40,28 @@ on:
         options:
           - DEBUG
           - RELEASE
+
 permissions:
   contents: read
+
 jobs:
   uefi:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+
     steps:
       - name: Check out device repository (for fallback DTB)
         uses: actions/checkout@v4
         with:
           path: UniXNU-uke
+
       - name: Check out UniXNU core (for UniXNUPkg & DarwinBootPkg)
         uses: actions/checkout@v4
         with:
           repository: TongHuaQWQ/UniXNU
           ref: macos
           path: UniXNU
+
       - name: Init DarwinBoot submodule (DarwinBootPkg)
         working-directory: UniXNU
         run: |
@@ -76,31 +83,8 @@ jobs:
           p.write_text(s.replace(old, new))
           print('DarwinBoot window alignment patched: 32 MiB block + (Base & 0x1FFFFFF)')
           PY
-      - name: Add DarwinBoot load-window diagnostics on screen
-        working-directory: UniXNU
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c')
-          s = p.read_text()
-          old = "  Status = AllocateWindow (&Kernel, WindowSize, &Address);\n  if (EFI_ERROR (Status)) { goto Fail; }"
-          new = old + '''
-  {
-    CHAR16 DiagLine[96];
-    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"PA %lx REM %lx BASE %lx WINDOW %lx",
-                   (UINT64)Address, (UINT64)(Address & 0x1FFFFFFULL),
-                   (UINT64)(Kernel.Base & 0x1FFFFFFULL), (UINT64)WindowSize);
-    DiagDraw (DiagLine, 0);
-    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"ALIGN %s  ENTRY %lx",
-                   ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? L"OK" : L"BAD",
-                   (UINT64)(Address + Kernel.Entry - Kernel.Base));
-    DiagDraw (DiagLine, 1);
-  }'''
-          assert old in s, 'AllocateWindow call site changed'
-          p.write_text(s.replace(old, new))
-          print('DarwinBoot diagnostics injected')
-          PY
+
+
       - name: Add DarwinBoot load-window diagnostics on screen
         working-directory: UniXNU
         run: |
@@ -112,7 +96,18 @@ jobs:
           old = "  Status = AllocateWindow (&Kernel, WindowSize, &Address);\n  if (EFI_ERROR (Status)) { goto Fail; }"
           assert old in s, 'AllocateWindow call site changed'
           new = old + '''
-  {\n    CHAR16 DiagLine[96];\n    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"PA %lx REM %lx BASE %lx WINDOW %lx",\n                   (UINT64)Address, (UINT64)(Address & 0x1FFFFFFULL),\n                   (UINT64)(Kernel.Base & 0x1FFFFFFULL), (UINT64)WindowSize);\n    DiagDraw (DiagLine, 0);\n    UnicodeSPrint (DiagLine, sizeof (DiagLine), L"ALIGN %s  ENTRY %lx",\n                   ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? L"OK" : L"BAD",\n                   (UINT64)(Address + Kernel.Entry - Kernel.Base));\n    DiagDraw (DiagLine, 1);\n  }'''
+            {
+              CHAR16 DiagLine[96];
+              UnicodeSPrint (DiagLine, sizeof (DiagLine), L"PA %lx REM %lx BASE %lx WINDOW %lx",
+                             (UINT64)Address, (UINT64)(Address & 0x1FFFFFFULL),
+                             (UINT64)(Kernel.Base & 0x1FFFFFFULL), (UINT64)WindowSize);
+              DiagDraw (DiagLine, 0);
+              UnicodeSPrint (DiagLine, sizeof (DiagLine), L"ALIGN %s  ENTRY %lx",
+                             ((Address & 0x1FFFFFFULL) == (Kernel.Base & 0x1FFFFFFULL)) ? L"OK" : L"BAD",
+                             (UINT64)(Address + Kernel.Entry - Kernel.Base));
+              DiagDraw (DiagLine, 1);
+            }
+          '''
           p.write_text(s.replace(old, new))
           print('DarwinBoot diagnostics injected')
           PY
@@ -123,23 +118,27 @@ jobs:
           ref: ${{ inputs.uefi_ref || 'uke' }}
           submodules: recursive
           path: uefi-uke
+
       - name: Restore cached uke UEFI DXE binaries
         id: uefi-bins-cache
         uses: actions/cache/restore@v4
         with:
           path: uefi-uke/Binaries/uke
           key: uke-uefi-binaries-v1-cn
+
       - name: Extract uke UEFI DXE binaries from Xiaomi CDN Recovery ROM (on cache miss)
         if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           python3 UniXNU-uke/scripts/extract-uefi-binaries.py --rom cn --out uefi-uke/Binaries/uke
+
       - name: Save uke UEFI DXE binaries cache
         if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: uefi-uke/Binaries/uke
           key: uke-uefi-binaries-v1-cn
+
       - name: Install host build dependencies
         run: |
           set -euo pipefail
@@ -162,6 +161,7 @@ jobs:
           .venv-edk2/bin/pip install --quiet --upgrade pip
           .venv-edk2/bin/pip install --quiet -r uefi-uke/pip-requirements.txt
           echo "$PWD/.venv-edk2/bin" >> "$GITHUB_PATH"
+
       - name: Build uke UEFI (BootShim + SILICIUM_UEFI.fd)
         working-directory: uefi-uke
         env:
@@ -173,6 +173,7 @@ jobs:
           set -euo pipefail
           ../.venv-edk2/bin/python3 ./build_uefi.py -d uke -r "$BUILD_MODE"
           ls -lh BootShim/BootShim.bin "Build/ukePkg/${BUILD_MODE}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+
       - name: Pack ANDROID! v4 UEFI boot image + SHA-256
         env:
           BUILD_MODE: ${{ inputs.build_mode || 'DEBUG' }}
@@ -181,11 +182,13 @@ jobs:
           mkdir -p out-uefi
           python3 - "$BUILD_MODE" <<'PY'
           import gzip, hashlib, pathlib, shutil, struct, subprocess, sys
+
           mode = sys.argv[1]
           uefi = pathlib.Path('uefi-uke')
           bs = (uefi / 'BootShim/BootShim.bin').read_bytes()
           fd = (uefi / f'Build/ukePkg/{mode}_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes()
           payload = gzip.compress(bs + fd, compresslevel=9)
+
           # Append uke DTB from uefi-uke/Resources/DTBs/uke.dtb
           dtb = b''
           for cand in [
@@ -197,6 +200,7 @@ jobs:
                   print(f'Appending DTB: {cand} ({len(dtb)} B)')
                   break
           assert dtb, 'uke.dtb not found in uefi-uke/Resources/DTBs/uke.dtb'
+
           # Pack spec-compliant Android boot v4 image (byte-for-byte identical header to mkbootimg v4)
           kbytes = payload + dtb
           boot_img = pathlib.Path('out-uefi/boot-uke-unified.img')
@@ -206,6 +210,7 @@ jobs:
           struct.pack_into('<I', hdr, 40, 4)  # header_version = 4
           pad = (4096 - (len(kbytes) % 4096)) % 4096
           boot_img.write_bytes(bytes(hdr) + kbytes + bytes(pad))
+
           raw = boot_img.read_bytes()
           assert raw[:8] == b'ANDROID!', 'Packed UEFI image missing ANDROID! magic'
           sha = hashlib.sha256(raw).hexdigest()
@@ -215,6 +220,7 @@ jobs:
           print(f'[OK] Packed {boot_img} ({len(raw):,} B) sha256={sha}')
           PY
           ls -lh out-uefi/
+
       - name: Ed25519 sign UEFI artifact (if OTA_SIGNING_KEY set)
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
@@ -227,6 +233,7 @@ jobs:
               --out out-uefi/boot-uke-unified.img.sig
             cat out-uefi/boot-uke-unified.img.sig
           fi
+
       - name: Upload UEFI artifact
         uses: actions/upload-artifact@v4
         with:
@@ -237,6 +244,7 @@ jobs:
             out-uefi/boot-uke-unified.img.sig
           if-no-files-found: error
           retention-days: 14
+
       - name: Clean up extracted UEFI binaries
         if: always()
         run: rm -rf uefi-uke/Binaries/uke
