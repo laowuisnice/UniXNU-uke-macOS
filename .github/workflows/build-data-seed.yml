@@ -129,7 +129,7 @@ jobs:
           if '--add-app' not in s:
               assert a1 in s and a2 in s, 'anchors for --add-app patch not found'
               s = s.replace(a1, a1 + "\n    parser.add_argument('--add-app', action='append', default=[], help='app bundle to copy into the seed /Applications')", 1)
-              s = s.replace(a2, a2 + "\n            for _app in (args.add_app or []):\n                _dest = scratch / 'Applications'\n                _dest.mkdir(parents=True, exist_ok=True)\n                subprocess.run(['ditto', _app, _dest], check=True)", 1)
+              s = s.replace(a2, a2 + "\n            for _app in (args.add_app or []):\n                _dest = scratch / 'Applications' / Path(_app).name\n                _dest.mkdir(parents=True, exist_ok=True)\n                subprocess.run(['ditto', _app, _dest], check=True)", 1)
               p.write_text(s)
           print('make-macos-data-seed.py patched for --add-app')
           PY
