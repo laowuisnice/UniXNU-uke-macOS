@@ -683,7 +683,12 @@ if hid_abi_path.is_file():
         ROOT / 'drivers/ShengNovatekTouch',
     ) if (p / 'NvtTouchCore.c').is_file())
     spi_dir = ROOT / 'drivers/QcomGeniSpi'
-    run(['python3', ROOT / 'scripts/gen-touch-firmware.py'])
+    # touch-tm branch: embed the Tianma o82 touch firmware variant instead of CSOT
+    _touch_fw = ROOT / '.cache/firmware/novatek/novatek_nt36532_o82_fw_tm.bin'
+    if not _touch_fw.is_file():
+        raise SystemExit('missing TM touch firmware: %s' % _touch_fw)
+    print('touch firmware variant: TM (%s, %d bytes)' % (_touch_fw.name, _touch_fw.stat().st_size))
+    run(['python3', ROOT / 'scripts/gen-touch-firmware.py', _touch_fw])
     compile_cpp(KITS / 'TouchProbe.cpp', HID_OUT / 'TouchProbe.o',
                 ('-I', str(spi_dir), '-I', str(nvt_dir), '-I', str(KITS)))
     for c_src, c_name in ((spi_dir / 'GeniSpi.c', 'GeniSpi.o'),
