@@ -30,13 +30,17 @@ on:
         description: "Auto-login the created user (true/false; unattended seeds)"
         required: false
         default: "false"
+      runner:
+        description: "macOS runner label (macos-26 / macos-15 / macos-14; use older labels when macos-26 queue is congested)"
+        required: false
+        default: "macos-26"
 
 permissions:
   contents: read
 
 jobs:
   data-seed:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
 
     steps:
@@ -85,6 +89,16 @@ jobs:
           set -euo pipefail
           ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
 
+      - name: Fetch UniXNU Doctor for seed /Applications
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/doctor.zip https://github.com/TongHuaQWQ/UniXNU-Doctor/releases/download/v0.1.2/UniXNU-Doctor-macos-arm64.zip
+          echo "98ca7bd8d71350ac3df3e898976dc7196d593f2f78c49c5affee3cbabfa2d2a8  /tmp/doctor.zip" | shasum -a 256 -c -
+          mkdir -p /tmp/doctor
+          unzip -q /tmp/doctor.zip -d /tmp/doctor
+          mv "/tmp/doctor/UniXNU Doctor.app" /tmp/doctor/UniXNUDoctor.app
+          ls -la /tmp/doctor
+
       - name: Build the ${{ inputs.data_gib || '192' }} GiB macOS Data seed
         working-directory: UniXNU
         run: |
@@ -106,6 +120,20 @@ jobs:
           if [ "${{ inputs.skip_setup }}" = "true" ]; then EXTRA="$EXTRA --skip-setup"; fi
           if [ -n "${{ inputs.user }}" ]; then EXTRA="$EXTRA --user ${{ inputs.user }}"; fi
           if [ "${{ inputs.auto_login }}" = "true" ]; then EXTRA="$EXTRA --auto-login"; fi
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/make-macos-data-seed.py')
+          s = p.read_text()
+          a1 = "    parser.add_argument('--volume-uuid', type=uuid.UUID, help='the Data volume UUID (default: a new one)')"
+          a2 = "            if args.auto_login:\n                add_auto_login(scratch, *args.user.split(':', 1))"
+          if '--add-app' not in s:
+              assert a1 in s and a2 in s, 'anchors for --add-app patch not found'
+              s = s.replace(a1, a1 + "\n    parser.add_argument('--add-app', action='append', default=[], help='app bundle to copy into the seed /Applications')", 1)
+              s = s.replace(a2, a2 + "\n            for _app in (args.add_app or []):\n                _dest = scratch / 'Applications'\n                _dest.mkdir(parents=True, exist_ok=True)\n                subprocess.run(['ditto', _app, _dest], check=True)", 1)
+              p.write_text(s)
+          print('make-macos-data-seed.py patched for --add-app')
+          PY
+          EXTRA="$EXTRA --add-app /tmp/doctor/UniXNUDoctor.app"
           echo "seed extra args: $EXTRA"
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib "${{ inputs.data_gib || '192' }}" \
