@@ -141,7 +141,7 @@ jobs:
           p = Path('scripts/make-macos-data-seed.py')
           s = p.read_text()
           a1 = "    parser.add_argument('--volume-uuid', type=uuid.UUID, help='the Data volume UUID (default: a new one)')"
-          a2 = "            if args.auto_login://n                add_auto_login(scratch, *args.user.split(':', 1))"
+          a2 = "            if args.auto_login:\n                add_auto_login(scratch, *args.user.split(':', 1))"
           if '--add-file' not in s:
               assert a1 in s and a2 in s, 'anchors for --add-app patch not found'
               s = s.replace(a1, a1 + "\n    parser.add_argument('--add-app', action='append', default=[], help='app bundle to copy into the seed /Applications')\n    parser.add_argument('--add-file', action='append', default=[], help='MODE:INSTALL_PATH:LOCAL_FILE to install into the seed Data volume')", 1)
