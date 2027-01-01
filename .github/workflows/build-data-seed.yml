@@ -99,6 +99,22 @@ jobs:
           mv "/tmp/doctor/UniXNU Doctor.app" /tmp/doctor/UniXNUDoctor.app
           ls -la /tmp/doctor
 
+      - name: Fetch OTA userland components
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ota
+          B=https://raw.githubusercontent.com/TongHuaQWQ/UniXNU-uke-macOS/main
+          get() { curl -fsSL --retry 3 -o "/tmp/ota/$2" "$1"; echo "$3  /tmp/ota/$2" | shasum -a 256 -c -; }
+          get "$B/prebuilt/userland/uke-sep-tool" uke-sep-tool 62da22ab88abf616c78b2bd2a8b89728f34179dae3d8ef299b7193892b59d065
+          get "$B/tools/sep/com.uke.sep-sync.plist" com.uke.sep-sync.plist acafd30d45ec6ebf3887e21bf3a9d19e03c5e1684d61d75339e07e72787503bb
+          get "$B/prebuilt/userland/uke-rotationsync" uke-rotationsync 5a0e3a880fba96c5cddb355fc92da1297557adf8ded7b172290418b965264fe6
+          get "$B/tools/rotationsync/com.uke.rotationsync.plist" com.uke.rotationsync.plist ab65f5f8425bd2af2a2a88548a714199c044edcc2eef3cfbe4848afe7dbf4d65
+          get "$B/prebuilt/userland/uke-island-setup" uke-island-setup c72ec9ca0fcfc9020b47842c269584600bc85cb24a72758f88b1af8ba5fbbf43
+          get "$B/prebuilt/userland/uke-bind-mount" uke-bind-mount 9656c2e923572a9e0ce62b2a25de7c495227f4405e64fbaed8f25c5517d3beaf
+          get "$B/tools/dynamic-island/org.unixnu.dynamic-island.plist" org.unixnu.dynamic-island.plist 2ead8594ea4fcd94f905fcc7d4ef3174606d4b2ebc8fda0709c970a2749fd619
+          get "$B/prebuilt/userland/uke-vmm" uke-vmm a15d9b864daf3e6c4bd237aa77c72bbb596ec2706c3bfbc5c73c95c5b0a7d675
+          get "$B/tools/gunyah/uke-linux" uke-linux 09e1b1588a4f686fa072a999d3d27491923f65895cc200172ec985fa9b13e12e
+          ls -la /tmp/ota
       - name: Build the ${{ inputs.data_gib || '192' }} GiB macOS Data seed
         working-directory: UniXNU
         run: |
@@ -125,15 +141,28 @@ jobs:
           p = Path('scripts/make-macos-data-seed.py')
           s = p.read_text()
           a1 = "    parser.add_argument('--volume-uuid', type=uuid.UUID, help='the Data volume UUID (default: a new one)')"
-          a2 = "            if args.auto_login:\n                add_auto_login(scratch, *args.user.split(':', 1))"
-          if '--add-app' not in s:
+          a2 = "            if args.auto_login://n                add_auto_login(scratch, *args.user.split(':', 1))"
+          if '--add-file' not in s:
               assert a1 in s and a2 in s, 'anchors for --add-app patch not found'
-              s = s.replace(a1, a1 + "\n    parser.add_argument('--add-app', action='append', default=[], help='app bundle to copy into the seed /Applications')", 1)
-              s = s.replace(a2, a2 + "\n            for _app in (args.add_app or []):\n                _dest = scratch / 'Applications' / Path(_app).name\n                _dest.mkdir(parents=True, exist_ok=True)\n                subprocess.run(['ditto', _app, _dest], check=True)", 1)
+              s = s.replace(a1, a1 + "\n    parser.add_argument('--add-app', action='append', default=[], help='app bundle to copy into the seed /Applications')\n    parser.add_argument('--add-file', action='append', default=[], help='MODE:INSTALL_PATH:LOCAL_FILE to install into the seed Data volume')", 1)
+              body = a2 + "\n            for _app in (args.add_app or []):\n                _dest = scratch / 'Applications' / Path(_app).name\n                _dest.mkdir(parents=True, exist_ok=True)\n                subprocess.run(['ditto', _app, _dest], check=True)\n            for _spec in (args.add_file or []):\n                _mode, _dest, _src = _spec.split(':', 2)\n                _target = scratch / _dest.lstrip('/')\n                _target.parent.mkdir(parents=True, exist_ok=True)\n                subprocess.run(['install', '-m', _mode, '-o', 'root', '-g', 'wheel', _src, str(_target)], check=True)"
+              s = s.replace(a2, body, 1)
               p.write_text(s)
-          print('make-macos-data-seed.py patched for --add-app')
+          print('make-macos-data-seed.py patched for --add-app/--add-file')
           PY
           EXTRA="$EXTRA --add-app /tmp/doctor/UniXNUDoctor.app"
+          for spec in \
+            "0755:/usr/local/bin/uke-sep-tool:/tmp/ota/uke-sep-tool" \
+            "0644:/Library/LaunchDaemons/com.uke.sep-sync.plist:/tmp/ota/com.uke.sep-sync.plist" \
+            "0755:/usr/local/bin/uke-rotationsync:/tmp/ota/uke-rotationsync" \
+            "0644:/Library/LaunchDaemons/com.uke.rotationsync.plist:/tmp/ota/com.uke.rotationsync.plist" \
+            "0755:/private/var/ngpu/npu/bin/uke-island-setup:/tmp/ota/uke-island-setup" \
+            "0755:/private/var/ngpu/npu/bin/uke-bind-mount:/tmp/ota/uke-bind-mount" \
+            "0644:/Library/LaunchDaemons/org.unixnu.dynamic-island.plist:/tmp/ota/org.unixnu.dynamic-island.plist" \
+            "0755:/usr/local/bin/uke-vmm:/tmp/ota/uke-vmm" \
+            "0755:/usr/local/bin/uke-linux:/tmp/ota/uke-linux" ; do
+            EXTRA="$EXTRA --add-file $spec"
+          done
           echo "seed extra args: $EXTRA"
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib "${{ inputs.data_gib || '192' }}" \
